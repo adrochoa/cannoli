@@ -168,11 +168,23 @@ static void core_log(enum retro_log_level level, const char *fmt, ...) {
 
 static unsigned g_rotation = 0;
 
+// Frame time callback (env 21). TIC-80 refuses to load without it.
+typedef void (*frame_time_cb_t)(int64_t usec);
+struct frame_time_callback {
+    frame_time_cb_t callback;
+    int64_t reference;
+};
+static frame_time_callback g_frame_time = {nullptr, 0};
+
 static bool environment_cb(unsigned cmd, void *data) {
     cmd &= ~0x10000U; /* strip RETRO_ENVIRONMENT_EXPERIMENTAL flag */
     switch (cmd) {
         case 1: /* RETRO_ENVIRONMENT_SET_ROTATION */
             g_rotation = *(const unsigned *)data & 3;
+            return true;
+
+        case 21: /* RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK */
+            g_frame_time = *(const frame_time_callback *)data;
             return true;
 
         case RETRO_ENVIRONMENT_GET_OVERSCAN:
@@ -626,6 +638,7 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeInit(JNIEnv *env, jobject,
     g_rotation = 0;
     g_option_overrides.clear();
     g_options_dirty = false;
+    g_frame_time = {nullptr, 0};
 
     core.set_environment(environment_cb);
     core.set_video_refresh(video_refresh_cb);
@@ -745,6 +758,8 @@ extern "C" void ra_process_frame(void);
 
 JNIEXPORT void JNICALL
 Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeRun(JNIEnv *, jobject) {
+    if (g_frame_time.callback)
+        g_frame_time.callback(g_frame_time.reference);
     core.run();
     cheat_engine_apply();
     ra_process_frame();
