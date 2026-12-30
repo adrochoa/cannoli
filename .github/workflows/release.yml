@@ -24,6 +24,7 @@ env:
     fbneo gambatte genesis_plus_gx handy mame2003_plus mednafen_ngp
     mednafen_pce_fast mednafen_vb mednafen_wswan mgba nestopia pcsx_rearmed
     pokemini prosystem snes9x stella swanstation
+  EXTRA_CORES: tic80 retro8
 
 jobs:
   build:
@@ -49,6 +50,13 @@ jobs:
               unzip -o -q /tmp/core.zip -d "$dir"
               rm /tmp/core.zip
             done
+          done
+
+          for core in $EXTRA_CORES; do
+            name="${core}_libretro_android.so"
+            echo "Downloading arm64-v8a/${name}"
+            curl -fsSL "${BUILDBOT}/arm64-v8a/${name}.zip" -o /tmp/core.zip
+            unzip -o -q /tmp/core.zip -d app/src/main/jniLibs/arm64-v8a
           done
 
       - uses: actions/setup-java@v5

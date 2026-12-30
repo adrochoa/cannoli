@@ -209,6 +209,7 @@
   },
   "PICO8": {
     "name": "PICO-8",
+    "core": "retro8_libretro",
     "app": [
       {
         "package": "io.wip.pico8",
@@ -440,5 +441,9 @@
       { "package": "dev.eden.eden_emulator", "action": "android.nfc.action.TECH_DISCOVERED", "data": { "kind": "file_provider" }, "intentFlags": 268468224  },
       { "package": "dev.eden.eden_emulator.nightly", "action": "android.nfc.action.TECH_DISCOVERED", "data": { "kind": "file_provider" }, "intentFlags": 268468224 }
     ]
+  },
+  "TIC80": {
+    "name": "TIC-80",
+    "core": "tic80_libretro"
   }
 }
