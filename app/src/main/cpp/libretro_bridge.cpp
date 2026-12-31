@@ -353,6 +353,10 @@ static bool environment_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             auto *var = (struct retro_variable *)data;
             if (!var || !var->key) return false;
+            if (strcmp(var->key, "parallel-n64-gfxplugin") == 0) {
+                var->value = "angrylion";
+                return true;
+            }
             auto it = g_option_overrides.find(var->key);
             if (it != g_option_overrides.end()) {
                 var->value = it->second.c_str();
