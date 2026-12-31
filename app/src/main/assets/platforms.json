@@ -445,5 +445,9 @@
   "TIC80": {
     "name": "TIC-80",
     "core": "tic80_libretro"
+  },
+  "LOWRESNX": {
+    "name": "LowRes NX",
+    "core": "lowresnx_libretro"
   }
 }
