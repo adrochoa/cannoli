@@ -177,6 +177,16 @@ struct frame_time_callback {
 };
 static frame_time_callback g_frame_time = {nullptr, 0};
 
+// Defaults this runner needs that differ from the core's own. Saved user choices still win.
+static void apply_default_overrides() {
+    for (auto &opt : g_core_options) {
+        if (opt.key != "parallel-n64-gfxplugin") continue;
+        for (auto &v : opt.values) {
+            if (v.value == "gliden64") opt.selected = v.value;
+        }
+    }
+}
+
 static bool environment_cb(unsigned cmd, void *data) {
     cmd &= ~0x10000U; /* strip RETRO_ENVIRONMENT_EXPERIMENTAL flag */
     switch (cmd) {
@@ -256,6 +266,7 @@ static bool environment_cb(unsigned cmd, void *data) {
                 g_core_options.push_back(opt);
                 vars++;
             }
+            apply_default_overrides();
             return true;
         }
 
@@ -278,6 +289,7 @@ static bool environment_cb(unsigned cmd, void *data) {
                 g_core_options.push_back(opt);
                 def++;
             }
+            apply_default_overrides();
             return true;
         }
 
@@ -339,6 +351,7 @@ static bool environment_cb(unsigned cmd, void *data) {
                     }
                 }
             }
+            apply_default_overrides();
             return true;
         }
 
@@ -357,11 +370,6 @@ static bool environment_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             auto *var = (struct retro_variable *)data;
             if (!var || !var->key) return false;
-            // ParaLLEl N64: the default renderer needs Vulkan, which this runner lacks.
-            if (strcmp(var->key, "parallel-n64-gfxplugin") == 0) {
-                var->value = "gliden64";
-                return true;
-            }
             auto it = g_option_overrides.find(var->key);
             if (it != g_option_overrides.end()) {
                 var->value = it->second.c_str();
