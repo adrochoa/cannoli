@@ -12,6 +12,7 @@
 #include "libretro.h"
 #include "frame_buffer.h"
 #include "native_audio.h"
+#include "hw_render.h"
 #include "cheat_engine.h"
 
 #define LOG_TAG "LibretroBridge"
@@ -183,6 +184,9 @@ static bool environment_cb(unsigned cmd, void *data) {
             g_rotation = *(const unsigned *)data & 3;
             return true;
 
+        case 14: /* RETRO_ENVIRONMENT_SET_HW_RENDER */
+            return hw_set_callback(data);
+
         case 21: /* RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK */
             g_frame_time = *(const frame_time_callback *)data;
             return true;
@@ -353,8 +357,9 @@ static bool environment_cb(unsigned cmd, void *data) {
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             auto *var = (struct retro_variable *)data;
             if (!var || !var->key) return false;
+            // ParaLLEl N64: the default renderer needs Vulkan, which this runner lacks.
             if (strcmp(var->key, "parallel-n64-gfxplugin") == 0) {
-                var->value = "angrylion";
+                var->value = "gliden64";
                 return true;
             }
             auto it = g_option_overrides.find(var->key);
@@ -455,6 +460,14 @@ static bool environment_cb(unsigned cmd, void *data) {
 
 static void video_refresh_cb(const void *data, unsigned width, unsigned height, size_t pitch) {
     if (!data) return;
+
+    if (data == (const void *)-1) { /* RETRO_HW_FRAME_BUFFER_VALID */
+        std::lock_guard<std::mutex> lock(g_frame_mutex);
+        g_frame_width = width;
+        g_frame_height = height;
+        g_frame_ready = true;
+        return;
+    }
 
     size_t bpp = (g_pixel_format == RETRO_PIXEL_FORMAT_XRGB8888) ? 4 : 2;
     size_t needed = width * height * bpp;
@@ -593,6 +606,7 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeLoadCore(JNIEnv *env, jobj
 
     cheat_engine_clear();
     cheat_engine_invalidate_memory();
+    hw_reset();
 
     const char *path = env->GetStringUTFChars(corePath, nullptr);
     core.handle = dlopen(path, RTLD_LAZY);
@@ -744,6 +758,7 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeLoadGame(JNIEnv *env, jobj
          av_info.timing.fps, av_info.timing.sample_rate);
 
     cheat_engine_invalidate_memory();
+    hw_set_max_size(av_info.geometry.max_width, av_info.geometry.max_height);
 
     // Return [width, height, fps*1_000_000, sampleRate]
     jintArray result = env->NewIntArray(4);
@@ -762,6 +777,7 @@ extern "C" void ra_process_frame(void);
 
 JNIEXPORT void JNICALL
 Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeRun(JNIEnv *, jobject) {
+    if (hw_active() && !hw_ready()) return;
     if (g_frame_time.callback)
         g_frame_time.callback(g_frame_time.reference);
     core.run();
@@ -807,6 +823,18 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeSetControllerPortDevice(JN
         core.set_controller_port_device((unsigned)port, (unsigned)device);
 }
 
+#define HW_JNI(ret, name) JNIEXPORT ret JNICALL Java_dev_cannoli_scorza_libretro_LibretroRunner_##name
+
+HW_JNI(jboolean, nativeIsHwRender)(JNIEnv *, jobject) { return hw_active() ? JNI_TRUE : JNI_FALSE; }
+HW_JNI(void, nativeHwPrepare)(JNIEnv *, jobject) { hw_prepare(); }
+HW_JNI(void, nativeHwMakeCurrent)(JNIEnv *, jobject) { hw_make_current(); }
+HW_JNI(void, nativeHwReleaseCurrent)(JNIEnv *, jobject) { hw_release_current(); }
+HW_JNI(void, nativeHwPresent)(JNIEnv *, jobject, jint texture) {
+    std::lock_guard<std::mutex> lock(g_frame_mutex);
+    hw_present((unsigned)texture, g_frame_width, g_frame_height, g_frame_ready);
+    g_frame_ready = false;
+}
+
 JNIEXPORT jint JNICALL
 Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeGetRotation(JNIEnv *, jobject) {
     return (jint)g_rotation;
@@ -814,6 +842,7 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeGetRotation(JNIEnv *, jobj
 
 JNIEXPORT jint JNICALL
 Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeGetPixelFormat(JNIEnv *, jobject) {
+    if (hw_active()) return 1; /* RGBA, same upload path as XRGB8888 */
     // 0RGB1555 is converted to RGB565 in video_refresh_cb
     unsigned effective = (g_pixel_format == RETRO_PIXEL_FORMAT_0RGB1555)
         ? RETRO_PIXEL_FORMAT_RGB565 : g_pixel_format;
@@ -853,6 +882,11 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeCopyFrame(JNIEnv *env, job
 JNIEXPORT void JNICALL
 Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeCopyLastFrame(JNIEnv *env, jobject, jobject buffer) {
     std::lock_guard<std::mutex> lock(g_frame_mutex);
+    if (hw_active()) {
+        void *out = env->GetDirectBufferAddress(buffer);
+        if (out) hw_read_frame(out, g_frame_width, g_frame_height);
+        return;
+    }
     if (!g_frame_buf) return;
     void *dst = env->GetDirectBufferAddress(buffer);
     if (!dst) return;

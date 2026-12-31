@@ -201,6 +201,7 @@ class LibretroRenderer(private val runner: LibretroRunner) : GLSurfaceView.Rende
             loggedFirstFrame = true
             logger?.invoke("GL first frame: surface=${surfaceWidth}x${surfaceHeight}")
         }
+        runner.hwPrepare()
         if (!paused) {
             val now = System.nanoTime()
             val delta = if (lastDrawNanos == 0L) 0L else now - lastDrawNanos
@@ -224,6 +225,10 @@ class LibretroRenderer(private val runner: LibretroRunner) : GLSurfaceView.Rende
             }
         }
 
+        // Also restores GL state after the core has drawn, so call it on every pass.
+        val hwRender = runner.isHwRender()
+        if (hwRender) runner.hwPresent(textureId)
+
         val w = runner.getFrameWidth()
         val h = runner.getFrameHeight()
         if (w != loggedFrameW || h != loggedFrameH) {
@@ -246,7 +251,7 @@ class LibretroRenderer(private val runner: LibretroRunner) : GLSurfaceView.Rende
             return
         }
 
-        if (runner.hasNewFrame()) {
+        if (!hwRender && runner.hasNewFrame()) {
             val pixelFormat = runner.getPixelFormat()
             val bpp = if (pixelFormat == LibretroRunner.PIXEL_FORMAT_XRGB8888) 4 else 2
             val needed = w * h * bpp

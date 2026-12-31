@@ -23,6 +23,25 @@ class LibretroRunner {
         const val MAX_PORTS = 4
     }
 
+    /** Runs a block on the GL thread and waits for it. Set while a game view exists. */
+    @Volatile var glExecutor: ((() -> Unit) -> Unit)? = null
+
+    // GPU cores make GL calls from save, load, reset and unload, so those need the GL context.
+    private fun <T> onGl(fallback: T, block: () -> T): T {
+        val executor = glExecutor
+        if (executor == null || !nativeIsHwRender()) return block()
+        var result = fallback
+        executor {
+            nativeHwMakeCurrent()
+            try { result = block() } finally { nativeHwReleaseCurrent() }
+        }
+        return result
+    }
+
+    fun isHwRender(): Boolean = nativeIsHwRender()
+    fun hwPrepare() = nativeHwPrepare()
+    fun hwPresent(textureId: Int) = nativeHwPresent(textureId)
+
     fun loadCore(corePath: String): Boolean = nativeLoadCore(corePath)
 
     fun init(systemDir: String, saveDir: String) = nativeInit(systemDir, saveDir)
@@ -70,10 +89,10 @@ class LibretroRunner {
     fun getFrameHeight(): Int = nativeGetFrameHeight()
     fun hasNewFrame(): Boolean = nativeHasNewFrame()
     fun copyFrame(buffer: ByteBuffer) = nativeCopyFrame(buffer)
-    fun copyLastFrame(buffer: ByteBuffer) = nativeCopyLastFrame(buffer)
+    fun copyLastFrame(buffer: ByteBuffer) = onGl(Unit) { nativeCopyLastFrame(buffer) }
 
-    fun saveState(path: String): Boolean = nativeSaveState(path)
-    fun loadState(path: String): Boolean = nativeLoadState(path)
+    fun saveState(path: String): Boolean = onGl(false) { nativeSaveState(path) }
+    fun loadState(path: String): Boolean = onGl(false) { nativeLoadState(path) }
     fun saveSRAM(path: String): Boolean = nativeSaveSRAM(path)
     fun loadSRAM(path: String): Boolean = nativeLoadSRAM(path)
 
@@ -81,9 +100,9 @@ class LibretroRunner {
     fun setRetroCheats(table: LongArray) = nativeSetRetroCheats(table)
     fun cheatMemorySize(): Long = nativeCheatMemorySize()
 
-    fun unloadGame() = nativeUnloadGame()
-    fun deinit() = nativeDeinit()
-    fun reset() = nativeReset()
+    fun unloadGame() = onGl(Unit) { nativeUnloadGame() }
+    fun deinit() = onGl(Unit) { nativeDeinit() }
+    fun reset() = onGl(Unit) { nativeReset() }
 
     fun getSystemInfo(): Pair<String, String> {
         val arr = nativeGetSystemInfo()
@@ -149,6 +168,11 @@ class LibretroRunner {
 
     fun getMemoryDescriptors(): List<String> = nativeGetMemoryDescriptors().toList()
 
+    private external fun nativeIsHwRender(): Boolean
+    private external fun nativeHwPrepare()
+    private external fun nativeHwMakeCurrent()
+    private external fun nativeHwReleaseCurrent()
+    private external fun nativeHwPresent(textureId: Int)
     private external fun nativeLoadCore(corePath: String): Boolean
     private external fun nativeInit(systemDir: String, saveDir: String)
     private external fun nativeAudioInit(sampleRate: Int, contentFps: Double)

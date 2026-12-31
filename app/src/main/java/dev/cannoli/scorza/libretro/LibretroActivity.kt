@@ -145,6 +145,15 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
         return result
     }
 
+    private fun runBlockingOnGlThread(view: GLSurfaceView, block: () -> Unit) {
+        if (Thread.currentThread().name.startsWith("GLThread")) { block(); return }
+        val latch = CountDownLatch(1)
+        view.queueEvent {
+            try { block() } finally { latch.countDown() }
+        }
+        latch.await(3000L, TimeUnit.MILLISECONDS)
+    }
+
     private var loading by mutableStateOf(true)
     private var revealed by mutableStateOf(false)
     private var missingBios by mutableStateOf<List<dev.cannoli.scorza.config.FirmwareEntry>>(emptyList())
@@ -156,6 +165,7 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
     private var slotExists by mutableStateOf(false)
     private var slotOccupied by mutableStateOf(emptyList<Boolean>())
     private var cleaned = false
+    private var pendingResume: Slot? = null
     private var autoSavedOnStop = false
 
     private var scalingMode by mutableStateOf(ScalingMode.CORE_REPORTED)
@@ -805,7 +815,9 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
             if (resumeSlot >= 0) {
                 val slot = slotManager.slots.getOrNull(resumeSlot)
                 if (slot != null && slotManager.stateExists(slot)) {
-                    slotManager.loadState(runner, slot)
+                    // GPU cores can only load a state once they have started running.
+                    if (runner.isHwRender()) pendingResume = slot
+                    else slotManager.loadState(runner, slot)
                     withContext(kotlinx.coroutines.Dispatchers.Main) { selectedSlotIndex = resumeSlot }
                 }
             }
@@ -866,6 +878,8 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
                 val verticalToggle = prepareVerticalModeReinit()
                 glesBackend.onFrameRendered = {
                     if (startupCountdown > 0 && --startupCountdown == 0) {
+                        pendingResume?.let { slotManager.loadState(runner, it) }
+                        pendingResume = null
                         runner.setAudioMuted(false)
                         sessionLog.log("startup reveal: unmute and reveal")
                         runOnUiThread { revealed = true }
@@ -887,6 +901,8 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
                     setEGLContextClientVersion(glVersion)
                     setEGLConfigChooser(LoggingEglConfigChooser(glVersion, eglLog))
                     setEGLContextFactory(LoggingEglContextFactory(glVersion, eglLog))
+                    // Keeps a GPU core's textures and shaders alive while paused.
+                    preserveEGLContextOnPause = true
                     setRenderer(glesBackend)
                     renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
                     addOnAttachStateChangeListener(object : android.view.View.OnAttachStateChangeListener {
@@ -921,6 +937,9 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
                         override fun surfaceChanged(h: android.view.SurfaceHolder, format: Int, width: Int, height: Int) {}
                         override fun surfaceDestroyed(h: android.view.SurfaceHolder) {}
                     })
+                }
+                glSurfaceView?.let { view ->
+                    runner.glExecutor = { block -> runBlockingOnGlThread(view, block) }
                 }
                 gameView = glSurfaceView
                 startVsyncPacer()
