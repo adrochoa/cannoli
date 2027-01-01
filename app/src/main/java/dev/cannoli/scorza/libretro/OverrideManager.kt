@@ -183,6 +183,19 @@ class OverrideManager(
         else if (gameFile.exists()) gameFile.delete()
     }
 
+    /** Saves only the button mapping, for the platform. A per-game mapping would hide it, so drop that. */
+    fun saveInputRemap(remap: Map<CanonicalButton, Int>) {
+        val platform = if (platformFile.exists()) IniParser.parse(platformFile).sections.toMutableMap() else mutableMapOf()
+        val entries = buildInputRemapPlatformMap(remap)
+        if (entries.isNotEmpty()) platform["input_remap"] = entries
+        else platform.remove("input_remap")
+        IniWriter.write(platformFile, platform)
+
+        if (!gameFile.exists()) return
+        val game = IniParser.parse(gameFile).sections.toMutableMap()
+        if (game.remove("input_remap") != null) IniWriter.write(gameFile, game)
+    }
+
     fun saveShortcutSource(source: OverrideSource) {
         IniWriter.mergeWrite(gameFile, "meta", mapOf("shortcut_source" to source.name))
     }

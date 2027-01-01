@@ -3046,6 +3046,25 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
         }
     }
 
+    // Button changes apply and save at once, without waiting for the settings exit prompt.
+    private fun commitInputRemap() {
+        activeInputRemap = inputRemap
+        overrideManager.saveInputRemap(inputRemap)
+        platformBaseline = overrideManager.loadPlatformBaseline()
+        frontendSnapshot = frontendSnapshot?.copy(inputRemap = inputRemap)
+    }
+
+    // Steps what a physical button sends to the game, including nothing (0).
+    private fun cycleButtonTarget(cb: dev.cannoli.scorza.input.CanonicalButton, direction: Int) {
+        val targets = (0..15).map { 1 shl it } + 0
+        val current = inputRemap[cb]
+            ?: dev.cannoli.scorza.input.runtime.CanonicalRetroMap.maskOf(cb)
+        val index = targets.indexOf(current).coerceAtLeast(0)
+        val next = targets[(index + direction + targets.size) % targets.size]
+        inputRemap = inputRemap.toMutableMap().also { it[cb] = next }
+        commitInputRemap()
+    }
+
     private fun handleButtonsInput(
         screen: IGMScreen.Buttons,
         keyCode: Int,
@@ -3064,11 +3083,17 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
             inputRemap = inputRemap.toMutableMap().also {
                 it[target] = dev.cannoli.scorza.input.runtime.CanonicalRetroMap.maskOf(pressed)
             }
+            commitInputRemap()
             replaceTop(screen.copy(listeningCanonical = null))
             return true
         }
 
         return when (button) {
+            "btn_left", "btn_right" -> {
+                val cb = canonicals.getOrNull(screen.selectedIndex) ?: return true
+                cycleButtonTarget(cb, if (button == "btn_left") -1 else 1)
+                true
+            }
             "btn_up" -> {
                 replaceTop(screen.copy(selectedIndex = wrapIndex(screen.selectedIndex, count, -1)))
                 true
@@ -3085,11 +3110,13 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
             "btn_north" -> {
                 val cb = canonicals.getOrNull(screen.selectedIndex) ?: return true
                 inputRemap = inputRemap.toMutableMap().also { it[cb] = 0 }
+                commitInputRemap()
                 true
             }
             "btn_west" -> {
                 if (inputRemap.isNotEmpty()) {
                     inputRemap = emptyMap()
+                    commitInputRemap()
                     showOsd(getString(R.string.osd_buttons_reset), OsdPosition.BottomCenter)
                 }
                 true
