@@ -570,12 +570,38 @@ static void video_refresh_cb(const void *data, unsigned width, unsigned height, 
     g_frame_ready = true;
 }
 
+// Flycast can advance more than one video frame per retro_run (2 in a 30 fps game), so a
+// call per screen refresh runs such games at double speed. The audio it produces shows how
+// much game time passed; calls are skipped until real time has caught up.
+struct AudioPacer {
+    bool enabled = false;
+    double sample_rate = 0, frame_seconds = 0;
+    double ahead = 0;       // game time already emulated beyond real time, in seconds
+    size_t produced = 0;    // audio frames from the current retro_run
+
+    bool should_skip() {
+        if (!enabled || ahead < frame_seconds * 0.5) return false;
+        ahead -= frame_seconds;
+        return true;
+    }
+    void after_run() {
+        if (!enabled) return;
+        if (produced) ahead += produced / sample_rate - frame_seconds;
+        if (ahead < 0) ahead = 0;
+        if (ahead > 0.25) ahead = 0.25;
+        produced = 0;
+    }
+};
+static AudioPacer g_pacer;
+
 static void audio_sample_cb(int16_t left, int16_t right) {
+    g_pacer.produced += 1;
     int16_t buf[2] = {left, right};
     nativeAudioWrite(buf, 1);
 }
 
 static size_t audio_sample_batch_cb(const int16_t *data, size_t frames) {
+    g_pacer.produced += frames;
     if (frames > 0) nativeAudioWrite(data, (int32_t)frames);
     return frames;
 }
@@ -846,6 +872,17 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeLoadGame(JNIEnv *env, jobj
     cheat_engine_invalidate_memory();
     hw_set_max_size(av_info.geometry.max_width, av_info.geometry.max_height);
 
+    g_pacer = AudioPacer();
+    for (auto &opt : g_core_options) {
+        if (opt.key == "reicast_device_port1_slot1") g_pacer.enabled = true;
+    }
+    if (av_info.timing.sample_rate > 0 && av_info.timing.fps > 0) {
+        g_pacer.sample_rate = av_info.timing.sample_rate;
+        g_pacer.frame_seconds = 1.0 / av_info.timing.fps;
+    } else {
+        g_pacer.enabled = false;
+    }
+
     // Flycast only sets up the memory card (VMU) slots once all four ports have been
     // declared. Declare port 1 as a pad and the rest as empty; the app updates them later.
     for (auto &opt : g_core_options) {
@@ -877,7 +914,9 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeRun(JNIEnv *, jobject) {
     refresh_pn64_controls();
     if (g_frame_time.callback)
         g_frame_time.callback(g_frame_time.reference);
+    if (g_pacer.should_skip()) return;
     core.run();
+    g_pacer.after_run();
     cheat_engine_apply();
     ra_process_frame();
 }
