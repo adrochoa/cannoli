@@ -177,8 +177,44 @@ struct frame_time_callback {
 };
 static frame_time_callback g_frame_time = {nullptr, 0};
 
+// ParaLLEl N64 control fixes, refreshed once per frame in nativeRun.
+static bool g_pn64 = false;            // this core is ParaLLEl N64
+static bool g_pn64_r2_cbuttons = false;
+static bool g_pn64_dpad_stick = false;
+
+static std::string option_value(const char *key) {
+    auto it = g_option_overrides.find(key);
+    if (it != g_option_overrides.end()) return it->second;
+    for (auto &opt : g_core_options) {
+        if (opt.key == key) return opt.selected;
+    }
+    return "";
+}
+
+static void refresh_pn64_controls() {
+    g_pn64 = !option_value("parallel-n64-gfxplugin").empty();
+    // With independent C buttons enabled, the core's own layout is left alone.
+    g_pn64_r2_cbuttons = g_pn64 && option_value("parallel-n64-alt-map") != "enabled";
+    g_pn64_dpad_stick = g_pn64 && option_value("cannoli-n64-dpad") != "dpad";
+}
+
 // Defaults this runner needs that differ from the core's own. Saved user choices still win.
 static void apply_default_overrides() {
+    bool pn64 = false, added = false;
+    for (auto &opt : g_core_options) {
+        if (opt.key == "parallel-n64-gfxplugin") pn64 = true;
+        if (opt.key == "cannoli-n64-dpad") added = true;
+    }
+    if (pn64 && !added) {
+        CoreOption dpad;
+        dpad.key = "cannoli-n64-dpad";
+        dpad.desc = "D-Pad Controls";
+        dpad.info = "Use the D-pad as the N64 analog stick, or as the N64 D-pad.";
+        dpad.values.push_back({"stick", "Analog Stick"});
+        dpad.values.push_back({"dpad", "D-Pad"});
+        dpad.selected = "stick";
+        g_core_options.push_back(dpad);
+    }
     for (auto &opt : g_core_options) {
         if (opt.key != "parallel-n64-gfxplugin") continue;
         for (auto &v : opt.values) {
@@ -548,9 +584,50 @@ static void input_poll_cb(void) {
     // No-op - input state is set from Kotlin side before retro_run
 }
 
+static bool pressed(int16_t mask, unsigned id) { return (mask >> id) & 1; }
+
+// Turns the buttons held on the device into what ParaLLEl N64 should see.
+static int16_t pn64_input(unsigned port, unsigned base, unsigned index, unsigned id) {
+    int16_t mask = g_input_state[port];
+    const bool modifier = g_pn64_r2_cbuttons && pressed(mask, RETRO_DEVICE_ID_JOYPAD_R2);
+
+    if (base == RETRO_DEVICE_JOYPAD) {
+        // The core's own R2 mode never assigns its C buttons (all four fire from B),
+        // so R2 and the face buttons are hidden from it while R2 is held.
+        uint16_t out = (uint16_t)mask;
+        if (modifier) {
+            out &= ~((1u << RETRO_DEVICE_ID_JOYPAD_R2) | (1u << RETRO_DEVICE_ID_JOYPAD_A) |
+                     (1u << RETRO_DEVICE_ID_JOYPAD_B) | (1u << RETRO_DEVICE_ID_JOYPAD_X) |
+                     (1u << RETRO_DEVICE_ID_JOYPAD_Y));
+        }
+        if (g_pn64_dpad_stick) {
+            out &= ~((1u << RETRO_DEVICE_ID_JOYPAD_UP) | (1u << RETRO_DEVICE_ID_JOYPAD_DOWN) |
+                     (1u << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT));
+        }
+        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)out;
+        return (out >> id) & 1;
+    }
+
+    if (base != RETRO_DEVICE_ANALOG || index >= 2 || id >= 2) return 0;
+    const bool x = id == 0;
+    int value = 0;
+    if (index == 0 && g_pn64_dpad_stick) {
+        const unsigned neg = x ? RETRO_DEVICE_ID_JOYPAD_LEFT : RETRO_DEVICE_ID_JOYPAD_UP;
+        const unsigned pos = x ? RETRO_DEVICE_ID_JOYPAD_RIGHT : RETRO_DEVICE_ID_JOYPAD_DOWN;
+        value = (pressed(mask, pos) ? 32767 : 0) - (pressed(mask, neg) ? 32767 : 0);
+    } else if (index == 1 && modifier) {
+        // Face buttons by position: top, bottom, left, right give C-Up, Down, Left, Right.
+        const unsigned neg = x ? RETRO_DEVICE_ID_JOYPAD_Y : RETRO_DEVICE_ID_JOYPAD_X;
+        const unsigned pos = x ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_B;
+        value = (pressed(mask, pos) ? 32767 : 0) - (pressed(mask, neg) ? 32767 : 0);
+    }
+    return value ? (int16_t)value : g_analog_state[port][index][id];
+}
+
 static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
     if (port >= MAX_PORTS) return 0;
     unsigned base = device & 0xFF;
+    if (g_pn64) return pn64_input(port, base, index, id);
     if (base == RETRO_DEVICE_JOYPAD) {
         if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return g_input_state[port];
         return (g_input_state[port] >> id) & 1;
@@ -665,6 +742,7 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeInit(JNIEnv *env, jobject,
     g_option_overrides.clear();
     g_options_dirty = false;
     g_frame_time = {nullptr, 0};
+    g_pn64 = false;
 
     core.set_environment(environment_cb);
     core.set_video_refresh(video_refresh_cb);
@@ -786,6 +864,7 @@ extern "C" void ra_process_frame(void);
 JNIEXPORT void JNICALL
 Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeRun(JNIEnv *, jobject) {
     if (hw_active() && !hw_ready()) return;
+    refresh_pn64_controls();
     if (g_frame_time.callback)
         g_frame_time.callback(g_frame_time.reference);
     core.run();
