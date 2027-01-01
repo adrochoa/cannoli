@@ -3046,6 +3046,23 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
         }
     }
 
+    private var lastButtonStepAt = 0L
+
+    // Steps what a physical button sends to the game, including nothing (0).
+    private fun cycleButtonTarget(cb: dev.cannoli.scorza.input.CanonicalButton, direction: Int) {
+        // One tap can arrive more than once, so ignore steps that follow too closely.
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastButtonStepAt < 200L) return
+        lastButtonStepAt = now
+
+        val targets = (0..15).map { 1 shl it } + 0
+        val current = inputRemap[cb]
+            ?: dev.cannoli.scorza.input.runtime.CanonicalRetroMap.maskOf(cb)
+        val index = targets.indexOf(current).coerceAtLeast(0)
+        val next = targets[(index + direction + targets.size) % targets.size]
+        inputRemap = inputRemap.toMutableMap().also { it[cb] = next }
+    }
+
     private fun handleButtonsInput(
         screen: IGMScreen.Buttons,
         keyCode: Int,
@@ -3069,6 +3086,11 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
         }
 
         return when (button) {
+            "btn_left", "btn_right" -> {
+                val cb = canonicals.getOrNull(screen.selectedIndex) ?: return true
+                cycleButtonTarget(cb, if (button == "btn_left") -1 else 1)
+                true
+            }
             "btn_up" -> {
                 replaceTop(screen.copy(selectedIndex = wrapIndex(screen.selectedIndex, count, -1)))
                 true
@@ -3090,7 +3112,7 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
             "btn_west" -> {
                 if (inputRemap.isNotEmpty()) {
                     inputRemap = emptyMap()
-                    showOsd(getString(R.string.osd_buttons_reset), OsdPosition.BottomCenter)
+                        showOsd(getString(R.string.osd_buttons_reset), OsdPosition.BottomCenter)
                 }
                 true
             }
