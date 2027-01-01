@@ -13,6 +13,7 @@
 #include "frame_buffer.h"
 #include "native_audio.h"
 #include "hw_render.h"
+#include <cmath>
 #include "cheat_engine.h"
 
 #define LOG_TAG "LibretroBridge"
@@ -177,6 +178,44 @@ struct frame_time_callback {
 };
 static frame_time_callback g_frame_time = {nullptr, 0};
 
+// A stick driven by the D-pad that travels between directions instead of jumping, for games
+// that want stick motion (graffiti in Jet Grind Radio). x and y are within the unit circle.
+struct VirtualStick {
+    float x = 0, y = 0;
+
+    void step(int dx, int dy, float dt) {
+        const float pi = 3.14159265f;
+        const float turn = 4.0f * pi * dt;   // radians: one full circle in half a second
+        const float push = 12.0f * dt;       // centre to edge in about 80 ms
+        float len = std::sqrt((float)(dx * dx + dy * dy));
+        float tx = len > 0 ? dx / len : 0, ty = len > 0 ? dy / len : 0;
+        float r = std::sqrt(x * x + y * y);
+
+        if (len > 0 && r > 0.5f) {
+            float from = std::atan2(y, x);
+            float diff = std::atan2(ty, tx) - from;
+            while (diff > pi) diff -= 2 * pi;
+            while (diff < -pi) diff += 2 * pi;
+            // Up to three eighths of a turn goes round the rim; a reversal goes straight across.
+            if (std::fabs(diff) < 0.8f * pi) {
+                float a = from + std::fmax(-turn, std::fmin(turn, diff));
+                r = std::fmin(1.0f, r + push);
+                x = r * std::cos(a);
+                y = r * std::sin(a);
+                return;
+            }
+        }
+        float mx = tx - x, my = ty - y;
+        float dist = std::sqrt(mx * mx + my * my);
+        if (dist <= push) { x = tx; y = ty; }
+        else { x += mx / dist * push; y += my / dist * push; }
+    }
+};
+
+enum class DcDpad { OFF, STICK, SMOOTH };
+static DcDpad g_dc_dpad = DcDpad::OFF;
+static VirtualStick g_vstick[MAX_PORTS];
+
 // ParaLLEl N64 control fixes, refreshed once per frame in nativeRun.
 static bool g_pn64 = false;            // this core is ParaLLEl N64
 static bool g_pn64_r2_cbuttons = false;
@@ -200,6 +239,23 @@ static void refresh_pn64_controls() {
 
 // Defaults this runner needs that differ from the core's own. Saved user choices still win.
 static void apply_default_overrides() {
+    bool flycast = false, dc_added = false;
+    for (auto &opt : g_core_options) {
+        if (opt.key == "reicast_device_port1_slot1") flycast = true;
+        if (opt.key == "cannoli-dc-dpad") dc_added = true;
+    }
+    if (flycast && !dc_added) {
+        CoreOption dpad;
+        dpad.key = "cannoli-dc-dpad";
+        dpad.desc = "D-Pad Controls";
+        dpad.info = "Use the D-pad as the D-pad or the analog stick. Smooth sweeps between directions.";
+        dpad.values.push_back({"dpad", "D-Pad"});
+        dpad.values.push_back({"stick", "Analog Stick"});
+        dpad.values.push_back({"smooth", "Smooth Analog Stick"});
+        dpad.selected = "dpad";
+        g_core_options.push_back(dpad);
+    }
+
     bool pn64 = false, added = false;
     for (auto &opt : g_core_options) {
         if (opt.key == "parallel-n64-gfxplugin") pn64 = true;
@@ -578,6 +634,7 @@ struct AudioPacer {
     double sample_rate = 0, frame_seconds = 0;
     double ahead = 0;       // game time already emulated beyond real time, in seconds
     size_t produced = 0;    // audio frames from the current retro_run
+    float last_run_seconds = 1.0f / 60;
 
     bool should_skip() {
         if (!enabled || ahead < frame_seconds * 0.5) return false;
@@ -586,7 +643,10 @@ struct AudioPacer {
     }
     void after_run() {
         if (!enabled) return;
-        if (produced) ahead += produced / sample_rate - frame_seconds;
+        if (produced) {
+            ahead += produced / sample_rate - frame_seconds;
+            last_run_seconds = (float)(produced / sample_rate);
+        }
         if (ahead < 0) ahead = 0;
         if (ahead > 0.25) ahead = 0.25;
         produced = 0;
@@ -650,10 +710,51 @@ static int16_t pn64_input(unsigned port, unsigned base, unsigned index, unsigned
     return value ? (int16_t)value : g_analog_state[port][index][id];
 }
 
+static int dpad_axis(int16_t mask, unsigned neg, unsigned pos) {
+    return (pressed(mask, pos) ? 1 : 0) - (pressed(mask, neg) ? 1 : 0);
+}
+
+// Once per retro_run, dt being the game time the last one covered.
+static void refresh_dc_controls(float dt) {
+    std::string mode = option_value("cannoli-dc-dpad");
+    g_dc_dpad = mode == "stick" ? DcDpad::STICK : mode == "smooth" ? DcDpad::SMOOTH : DcDpad::OFF;
+    if (g_dc_dpad != DcDpad::SMOOTH) return;
+    for (int port = 0; port < MAX_PORTS; port++) {
+        int16_t mask = g_input_state[port];
+        g_vstick[port].step(dpad_axis(mask, RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT),
+                            dpad_axis(mask, RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN), dt);
+    }
+}
+
+static int16_t dc_input(unsigned port, unsigned base, unsigned index, unsigned id) {
+    int16_t mask = g_input_state[port];
+    if (base == RETRO_DEVICE_JOYPAD) {
+        uint16_t out = (uint16_t)mask;
+        out &= ~((1u << RETRO_DEVICE_ID_JOYPAD_UP) | (1u << RETRO_DEVICE_ID_JOYPAD_DOWN) |
+                 (1u << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT));
+        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)out;
+        return (out >> id) & 1;
+    }
+    if (base != RETRO_DEVICE_ANALOG || index >= 2 || id >= 2) return 0;
+    if (index == 0) {
+        float v = 0;
+        if (g_dc_dpad == DcDpad::SMOOTH) {
+            v = id == 0 ? g_vstick[port].x : g_vstick[port].y;
+        } else {
+            v = (float)(id == 0
+                ? dpad_axis(mask, RETRO_DEVICE_ID_JOYPAD_LEFT, RETRO_DEVICE_ID_JOYPAD_RIGHT)
+                : dpad_axis(mask, RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_DOWN));
+        }
+        if (v != 0) return (int16_t)(v * 32767);
+    }
+    return g_analog_state[port][index][id];   // a real stick still works
+}
+
 static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
     if (port >= MAX_PORTS) return 0;
     unsigned base = device & 0xFF;
     if (g_pn64) return pn64_input(port, base, index, id);
+    if (g_dc_dpad != DcDpad::OFF) return dc_input(port, base, index, id);
     if (base == RETRO_DEVICE_JOYPAD) {
         if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return g_input_state[port];
         return (g_input_state[port] >> id) & 1;
@@ -769,6 +870,8 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeInit(JNIEnv *env, jobject,
     g_options_dirty = false;
     g_frame_time = {nullptr, 0};
     g_pn64 = false;
+    g_dc_dpad = DcDpad::OFF;
+    for (auto &stick : g_vstick) stick = VirtualStick();
 
     core.set_environment(environment_cb);
     core.set_video_refresh(video_refresh_cb);
@@ -915,6 +1018,7 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeRun(JNIEnv *, jobject) {
     if (g_frame_time.callback)
         g_frame_time.callback(g_frame_time.reference);
     if (g_pacer.should_skip()) return;
+    refresh_dc_controls(g_pacer.last_run_seconds);
     core.run();
     g_pacer.after_run();
     cheat_engine_apply();
