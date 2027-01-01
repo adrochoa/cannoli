@@ -61,6 +61,9 @@ class LibretroRenderer(private val runner: LibretroRunner) : GLSurfaceView.Rende
     @Volatile var backendName = "GLES"; private set
     @Volatile var viewportWidth = 0; private set
     @Volatile var viewportHeight = 0; private set
+    // Where the picture sits, in GL coordinates (origin bottom left), for touch input.
+    @Volatile var viewportX = 0; private set
+    @Volatile var viewportY = 0; private set
     @Volatile var portraitMarginPx: Int = 0
     @Volatile var screenGeometryWidth: Int = 100
     @Volatile var screenGeometryHeight: Int = 100
@@ -357,6 +360,8 @@ class LibretroRenderer(private val runner: LibretroRunner) : GLSurfaceView.Rende
         val vpH = vp.h
         viewportWidth = vpW
         viewportHeight = vpH
+        viewportX = vpX
+        viewportY = vpY
 
         if (screenEffect != ScreenEffect.NONE && pipeline != null && pipelineWarmedUp) {
             pipeline!!.render(textureId, w, h, vpX, vpY, vpW, vpH,

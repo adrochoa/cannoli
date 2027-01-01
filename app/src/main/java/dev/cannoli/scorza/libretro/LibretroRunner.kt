@@ -38,6 +38,9 @@ class LibretroRunner {
         return result
     }
 
+    fun setPointer(x: Int, y: Int, down: Boolean) = nativeSetPointer(x, y, down)
+    private external fun nativeSetPointer(x: Int, y: Int, down: Boolean)
+
     fun isHwRender(): Boolean = nativeIsHwRender()
     fun hwPrepare() = nativeHwPrepare()
     fun hwPresent(textureId: Int) = nativeHwPresent(textureId)

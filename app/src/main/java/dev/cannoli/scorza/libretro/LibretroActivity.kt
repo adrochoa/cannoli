@@ -1097,7 +1097,41 @@ class LibretroActivity : ComponentActivity(), LauncherSettingsHost {
     }
 
     override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+        forwardTouch(event)
         return true
+    }
+
+    // Passes the first finger on the picture to the core as a libretro pointer.
+    private fun forwardTouch(event: android.view.MotionEvent) {
+        val view = glSurfaceView ?: return
+        val action = event.actionMasked
+        val lifted = action == android.view.MotionEvent.ACTION_UP ||
+            action == android.view.MotionEvent.ACTION_CANCEL ||
+            (action == android.view.MotionEvent.ACTION_POINTER_UP && event.actionIndex == 0)
+        val w = renderer.viewportWidth
+        val h = renderer.viewportHeight
+        if (lifted || screenStack.isNotEmpty() || w <= 0 || h <= 0) {
+            runner.setPointer(0, 0, false)
+            return
+        }
+        val origin = IntArray(2)
+        view.getLocationInWindow(origin)
+        // Position within the picture, 0..1 from its top left corner.
+        val top = view.height - renderer.viewportY - h
+        val u = (event.getX(0) - origin[0] - renderer.viewportX) / w
+        val v = (event.getY(0) - origin[1] - top) / h
+        if (u < 0f || u > 1f || v < 0f || v > 1f) {
+            runner.setPointer(0, 0, false)
+            return
+        }
+        // Undo any rotation to get the position in the core's own frame.
+        val (x, y) = when (runner.getRotation() and 3) {
+            1 -> (1f - v) to u
+            2 -> (1f - u) to (1f - v)
+            3 -> v to (1f - u)
+            else -> u to v
+        }
+        runner.setPointer(((x * 2f - 1f) * 32767f).toInt(), ((y * 2f - 1f) * 32767f).toInt(), true)
     }
 
     override fun dispatchGenericMotionEvent(event: android.view.MotionEvent): Boolean {

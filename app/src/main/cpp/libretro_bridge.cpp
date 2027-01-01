@@ -13,6 +13,7 @@
 #include "frame_buffer.h"
 #include "native_audio.h"
 #include "hw_render.h"
+#include <atomic>
 #include <cmath>
 #include "cheat_engine.h"
 
@@ -239,6 +240,14 @@ static void refresh_pn64_controls() {
 
 // Defaults this runner needs that differ from the core's own. Saved user choices still win.
 static void apply_default_overrides() {
+    // The older melonDS core defaults to mouse control, which ignores the touchscreen.
+    for (auto &opt : g_core_options) {
+        if (opt.key != "melonds_touch_mode") continue;
+        for (auto &v : opt.values) {
+            if (v.value == "Touch") opt.selected = v.value;
+        }
+    }
+
     bool flycast = false, dc_added = false;
     for (auto &opt : g_core_options) {
         if (opt.key == "reicast_device_port1_slot1") flycast = true;
@@ -710,6 +719,20 @@ static int16_t pn64_input(unsigned port, unsigned base, unsigned index, unsigned
     return value ? (int16_t)value : g_analog_state[port][index][id];
 }
 
+// Touch position over the whole picture, -32767..32767 (libretro's pointer device).
+static std::atomic<int> g_pointer_x{0}, g_pointer_y{0}, g_pointer_down{0};
+static const unsigned POINTER_DEVICE = 6;
+
+static int16_t pointer_input(unsigned port, unsigned index, unsigned id) {
+    if (port != 0) return 0;
+    if (id == 3) return (int16_t)g_pointer_down.load();   // number of touches
+    if (index != 0) return 0;
+    if (id == 0) return (int16_t)g_pointer_x.load();
+    if (id == 1) return (int16_t)g_pointer_y.load();
+    if (id == 2) return (int16_t)g_pointer_down.load();
+    return 0;
+}
+
 static int dpad_axis(int16_t mask, unsigned neg, unsigned pos) {
     return (pressed(mask, pos) ? 1 : 0) - (pressed(mask, neg) ? 1 : 0);
 }
@@ -753,6 +776,7 @@ static int16_t dc_input(unsigned port, unsigned base, unsigned index, unsigned i
 static int16_t input_state_cb(unsigned port, unsigned device, unsigned index, unsigned id) {
     if (port >= MAX_PORTS) return 0;
     unsigned base = device & 0xFF;
+    if (base == POINTER_DEVICE) return pointer_input(port, index, id);
     if (g_pn64) return pn64_input(port, base, index, id);
     if (g_dc_dpad != DcDpad::OFF) return dc_input(port, base, index, id);
     if (base == RETRO_DEVICE_JOYPAD) {
@@ -870,6 +894,7 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeInit(JNIEnv *env, jobject,
     g_options_dirty = false;
     g_frame_time = {nullptr, 0};
     g_pn64 = false;
+    g_pointer_down = 0;
     g_dc_dpad = DcDpad::OFF;
     for (auto &stick : g_vstick) stick = VirtualStick();
 
@@ -1061,6 +1086,13 @@ JNIEXPORT void JNICALL
 Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeSetControllerPortDevice(JNIEnv *, jobject, jint port, jint device) {
     if (core.set_controller_port_device && port >= 0 && port < MAX_PORTS)
         core.set_controller_port_device((unsigned)port, (unsigned)device);
+}
+
+JNIEXPORT void JNICALL
+Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeSetPointer(JNIEnv *, jobject, jint x, jint y, jboolean down) {
+    g_pointer_x = x;
+    g_pointer_y = y;
+    g_pointer_down = down ? 1 : 0;
 }
 
 #define HW_JNI(ret, name) JNIEXPORT ret JNICALL Java_dev_cannoli_scorza_libretro_LibretroRunner_##name
