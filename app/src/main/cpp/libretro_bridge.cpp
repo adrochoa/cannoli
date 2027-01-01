@@ -846,6 +846,16 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeLoadGame(JNIEnv *env, jobj
     cheat_engine_invalidate_memory();
     hw_set_max_size(av_info.geometry.max_width, av_info.geometry.max_height);
 
+    // Flycast only sets up the memory card (VMU) slots once all four ports have been
+    // declared. Declare port 1 as a pad and the rest as empty; the app updates them later.
+    for (auto &opt : g_core_options) {
+        if (opt.key != "reicast_device_port1_slot1" || !core.set_controller_port_device) continue;
+        for (unsigned port = 0; port < 4; port++) {
+            core.set_controller_port_device(port, port == 0 ? RETRO_DEVICE_JOYPAD : 0);
+        }
+        break;
+    }
+
     // Return [width, height, fps*1_000_000, sampleRate]
     jintArray result = env->NewIntArray(4);
     jint vals[4] = {
