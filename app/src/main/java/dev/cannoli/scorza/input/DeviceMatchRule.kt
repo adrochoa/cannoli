@@ -35,7 +35,7 @@ data class DeviceMatchRule(
         // rejects because the colliding pads (built-in vs. BT) share no meaningful prefix.
         val ruleName = name?.trim()
         val inputName = input.name.trim()
-        if (!ruleName.isNullOrEmpty() && inputName.isNotEmpty() && ruleName != inputName) {
+        if (!ruleName.isNullOrEmpty() && inputName.isNotEmpty() && !ruleName.equals(inputName, ignoreCase = true)) {
             if (sharedPrefixAtWordBoundary(ruleName, inputName) < MIN_NAME_PREFIX_LEN) {
                 return 0
             }
@@ -55,7 +55,7 @@ data class DeviceMatchRule(
         // both agree (the strongest identification Android reliably provides), and lets name carry
         // the match on its own when VID/PID is 0:0 (common on Bluetooth controllers whose kernel
         // driver does not surface VID/PID through InputDevice).
-        if (!ruleName.isNullOrEmpty() && ruleName == inputName) {
+        if (!ruleName.isNullOrEmpty() && ruleName.equals(inputName, ignoreCase = true)) {
             score += 50
         }
 
