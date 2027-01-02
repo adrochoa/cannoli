@@ -24,7 +24,7 @@ env:
     fbneo gambatte genesis_plus_gx handy mame2003_plus mednafen_ngp
     mednafen_pce_fast mednafen_vb mednafen_wswan mgba nestopia pcsx_rearmed
     pokemini prosystem snes9x stella swanstation
-  EXTRA_CORES: tic80 retro8 lowresnx parallel_n64 flycast mednafen_saturn melonds melondsds
+  EXTRA_CORES: tic80 retro8 lowresnx parallel_n64 flycast mednafen_saturn melonds melondsds ppsspp
 
 jobs:
   build:

@@ -1002,7 +1002,10 @@ Java_dev_cannoli_scorza_libretro_LibretroRunner_nativeLoadGame(JNIEnv *env, jobj
 
     g_pacer = AudioPacer();
     for (auto &opt : g_core_options) {
-        if (opt.key == "reicast_device_port1_slot1") g_pacer.enabled = true;
+        // PPSSPP can likewise cover two screen refreshes in one call (30 fps games).
+        if (opt.key == "reicast_device_port1_slot1" || opt.key.rfind("ppsspp_", 0) == 0) {
+            g_pacer.enabled = true;
+        }
     }
     if (av_info.timing.sample_rate > 0 && av_info.timing.fps > 0) {
         g_pacer.sample_rate = av_info.timing.sample_rate;
