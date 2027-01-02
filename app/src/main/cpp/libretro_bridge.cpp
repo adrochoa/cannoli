@@ -248,12 +248,14 @@ static void apply_default_overrides() {
         }
     }
 
-    bool flycast = false, dc_added = false;
+    bool stick_core = false, dc_added = false;
     for (auto &opt : g_core_options) {
-        if (opt.key == "reicast_device_port1_slot1") flycast = true;
+        if (opt.key == "reicast_device_port1_slot1" || opt.key.rfind("ppsspp_", 0) == 0) {
+            stick_core = true;   // Dreamcast or PSP: offer the D-pad modes below
+        }
         if (opt.key == "cannoli-dc-dpad") dc_added = true;
     }
-    if (flycast && !dc_added) {
+    if (stick_core && !dc_added) {
         CoreOption dpad;
         dpad.key = "cannoli-dc-dpad";
         dpad.desc = "D-Pad Controls";
